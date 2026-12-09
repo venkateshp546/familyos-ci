@@ -74,6 +74,11 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tee build/build.log | tail -60
 
+      # Public repo: print compiler diagnostic lines only (file:line, message), never source context.
+      - name: Compiler errors (on failure)
+        if: failure()
+        run: grep -h "error:" build/*.log 2>/dev/null | sed "s|$GITHUB_WORKSPACE/||" | sort -u || true
+
       - name: Package unsigned IPA
         run: |
           APP="build/DerivedData/Build/Products/Release-iphoneos/CostcoTracker.app"
