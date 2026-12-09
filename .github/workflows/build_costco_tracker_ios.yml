@@ -1,0 +1,97 @@
+# Builds the private venkateshp546/costco-tracker iOS app on a free public macOS runner.
+# Needs secrets here:
+#   COSTCO_TRACKER_SSH_KEY  read-only deploy key on costco-tracker
+#   PRIVATE_REPO_TOKEN      token that can create releases on costco-tracker (already used for family-legacy)
+name: Costco Tracker iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to build from the private costco-tracker repository'
+        required: true
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: Build iOS (${{ inputs.branch }})
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout private costco-tracker
+        uses: actions/checkout@v4
+        with:
+          repository: venkateshp546/costco-tracker
+          ssh-key: ${{ secrets.COSTCO_TRACKER_SSH_KEY }}
+          ref: ${{ inputs.branch }}
+          # Drop the deploy key after checkout, so later steps cannot read it.
+          persist-credentials: false
+
+      - name: Toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Core unit tests (SwiftPM, host)
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Unit tests (simulator)
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          c=[x for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
+          print(c[-1]["udid"])')
+          echo "Simulator: $UDID"
+          mkdir -p build
+          set -o pipefail
+          xcodebuild test \
+            -project CostcoTracker.xcodeproj \
+            -scheme CostcoTracker \
+            -destination "id=$UDID" \
+            -derivedDataPath build/DerivedDataTest \
+            CODE_SIGNING_ALLOWED=NO | tee build/test.log | tail -60
+
+      - name: Build unsigned device app
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project CostcoTracker.xcodeproj \
+            -scheme CostcoTracker \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tee build/build.log | tail -60
+
+      - name: Package unsigned IPA
+        run: |
+          APP="build/DerivedData/Build/Products/Release-iphoneos/CostcoTracker.app"
+          test -d "$APP"
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../CostcoTracker.ipa Payload)
+          shasum -a 256 build/CostcoTracker.ipa | tee build/CostcoTracker.ipa.sha256
+
+      - name: Validate IPA
+        run: ./scripts/validate_ipa.sh build/CostcoTracker.ipa
+
+      # This repo is public, so the IPA goes only to the private repo's release, never a run artifact.
+      - name: Publish release to private costco-tracker
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release delete ios-latest -R venkateshp546/costco-tracker -y --cleanup-tag || true
+          gh release create ios-latest build/CostcoTracker.ipa build/CostcoTracker.ipa.sha256 -R venkateshp546/costco-tracker \
+            --target "${{ inputs.branch }}" --title "Costco Tracker iOS latest" \
+            --notes "Unsigned build of ${{ inputs.branch }} at $(git rev-parse HEAD) ($(date -u +'%Y-%m-%d %H:%M UTC')). Sign with Signulous before installing. SHA-256: $(cut -d' ' -f1 build/CostcoTracker.ipa.sha256)" --latest
