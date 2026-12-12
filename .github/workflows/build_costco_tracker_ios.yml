@@ -48,16 +48,20 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
 
+      # Public repo: compiler output goes to a log; only diagnostic lines are printed on failure (last step).
       - name: Test Rust core
-        working-directory: core
-        run: cargo test
+        run: |
+          mkdir -p build
+          set -o pipefail
+          (cd core && cargo test --message-format short) > build/core-test.log 2>&1 || { grep -E "^test result|FAILED|panicked" build/core-test.log; exit 1; }
+          grep "^test result" build/core-test.log
 
       # strip=true empties the static library's symbol table on Apple (seen in family-vault); Xcode strips the app instead.
       - name: Build Rust core and Swift bindings
         env:
           CARGO_PROFILE_RELEASE_STRIP: 'false'
           CARGO_PROFILE_RELEASE_LTO: 'false'
-        run: ./scripts/build-ios-core.sh
+        run: ./scripts/build-ios-core.sh > build/core-build.log 2>&1 && tail -1 build/core-build.log
 
       - name: Install XcodeGen
         run: brew install xcodegen
