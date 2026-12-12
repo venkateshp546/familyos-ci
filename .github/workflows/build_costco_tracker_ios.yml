@@ -12,6 +12,11 @@ on:
         required: true
         default: 'main'
         type: string
+      release_tag:
+        description: 'Release tag on costco-tracker to replace (ios-latest is the build the user runs)'
+        required: true
+        default: 'ios-latest'
+        type: string
 
 permissions:
   contents: read
@@ -36,8 +41,23 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Core unit tests (SwiftPM, host)
-        run: swift test
+      # The app's logic is a Rust crate (costco-tracker D16).
+      # Third-party actions are pinned to a commit: a moved tag or branch cannot change what runs here.
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+
+      - name: Test Rust core
+        working-directory: core
+        run: cargo test
+
+      # strip=true empties the static library's symbol table on Apple (seen in family-vault); Xcode strips the app instead.
+      - name: Build Rust core and Swift bindings
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: 'false'
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+        run: ./scripts/build-ios-core.sh
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -45,25 +65,9 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Unit tests (simulator)
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json,sys
-          d=json.load(sys.stdin)["devices"]
-          c=[x for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
-          print(c[-1]["udid"])')
-          echo "Simulator: $UDID"
-          mkdir -p build
-          set -o pipefail
-          xcodebuild test \
-            -project CostcoTracker.xcodeproj \
-            -scheme CostcoTracker \
-            -destination "id=$UDID" \
-            -derivedDataPath build/DerivedDataTest \
-            CODE_SIGNING_ALLOWED=NO | tee build/test.log | tail -60
-
       - name: Build unsigned device app
         run: |
+          mkdir -p build
           set -o pipefail
           xcodebuild build \
             -project CostcoTracker.xcodeproj \
@@ -91,12 +95,21 @@ jobs:
       - name: Validate IPA
         run: ./scripts/validate_ipa.sh build/CostcoTracker.ipa
 
+      - name: Check the Rust core is linked
+        run: |
+          B=build/DerivedData/Build/Products/Release-iphoneos/CostcoTracker.app/CostcoTracker
+          grep -c "AjaxGetGasPricesService" "$B"
+
       # This repo is public, so the IPA goes only to the private repo's release, never a run artifact.
       - name: Publish release to private costco-tracker
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
         run: |
-          gh release delete ios-latest -R venkateshp546/costco-tracker -y --cleanup-tag || true
-          gh release create ios-latest build/CostcoTracker.ipa build/CostcoTracker.ipa.sha256 -R venkateshp546/costco-tracker \
-            --target "${{ inputs.branch }}" --title "Costco Tracker iOS latest" \
-            --notes "Unsigned build of ${{ inputs.branch }} at $(git rev-parse HEAD) ($(date -u +'%Y-%m-%d %H:%M UTC')). Sign with Signulous before installing. SHA-256: $(cut -d' ' -f1 build/CostcoTracker.ipa.sha256)" --latest
+          case "$TAG" in ios-*) ;; *) echo "release_tag must start with ios-"; exit 1 ;; esac
+          # Only ios-latest is marked latest; other tags are trial builds beside it.
+          MARK=--prerelease; [ "$TAG" = ios-latest ] && MARK=--latest
+          gh release delete "$TAG" -R venkateshp546/costco-tracker -y --cleanup-tag || true
+          gh release create "$TAG" build/CostcoTracker.ipa build/CostcoTracker.ipa.sha256 -R venkateshp546/costco-tracker \
+            --target "${{ inputs.branch }}" --title "Costco Tracker iOS ($TAG)" \
+            --notes "Unsigned build of ${{ inputs.branch }} at $(git rev-parse HEAD) ($(date -u +'%Y-%m-%d %H:%M UTC')). Sign with Signulous before installing. SHA-256: $(cut -d' ' -f1 build/CostcoTracker.ipa.sha256)" $MARK
