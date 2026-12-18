@@ -112,7 +112,7 @@ jobs:
           FLUTTER_XCODE_LDPLUSPLUS: clang++
           FLUTTER_XCODE_COMPILER_INDEX_STORE_ENABLE: 'NO'
           FLUTTER_XCODE_CLANG_ENABLE_EXPLICIT_MODULES: 'NO'
-        run: flutter build ios --release --no-codesign --dart-define=GOOGLE_SERVER_CLIENT_ID=766760566795-4tj4rtag8rti206nd2vfvek3uu8aqhfn.apps.googleusercontent.com
+        run: flutter build ios --release --no-codesign
 
       - name: ccache stats
         if: always()
