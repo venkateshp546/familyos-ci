@@ -74,7 +74,8 @@ jobs:
 
       - name: Build app and test APKs
         working-directory: android
-        run: ./gradlew assembleDebug assembleDebugAndroidTest --console=plain > ../build/gradle.log 2>&1 || { grep -E "^e: |FAILURE|What went wrong" -A2 ../build/gradle.log | sed "s|$GITHUB_WORKSPACE/||" | head -60; exit 1; }
+        run: |
+          ./gradlew assembleDebug assembleDebugAndroidTest --console=plain > ../build/gradle.log 2>&1 || { grep -E "^e: |FAILURE|What went wrong" -A2 ../build/gradle.log | sed "s|$GITHUB_WORKSPACE/||" | head -60; exit 1; }
 
   ios:
     name: iPhone tests (${{ inputs.branch }})
