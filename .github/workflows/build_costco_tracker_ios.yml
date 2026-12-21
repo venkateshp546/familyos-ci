@@ -48,6 +48,19 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
 
+      # Compiled Rust libraries, reused while the compiler and Cargo.lock stay the same; the app's code is always rebuilt.
+      - name: Rust cache key
+        id: rust
+        run: echo "key=costco-rust-iosdevice-$({ rustc -vV; cat core/Cargo.lock core/bindgen/Cargo.lock; } | shasum -a 256 | cut -c1-20)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            core/target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: ${{ steps.rust.outputs.key }}
+
       # Public repo: compiler output goes to a log; only diagnostic lines are printed on failure (last step).
       - name: Test Rust core
         run: |
