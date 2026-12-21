@@ -1,0 +1,140 @@
+# Checks a branch of the private venkateshp546/costco-tracker on free public runners: the Rust core tests, the
+# Android app and its tests (built, not run: they run on a real phone over USB), and the iPhone app's tests on a
+# simulator. Moved here from costco-tracker's own CI, which used up private Actions minutes.
+# Public repo: no artifacts, and only test result and error lines are printed, never source.
+# Needs the secret COSTCO_TRACKER_SSH_KEY (read-only deploy key on costco-tracker), as build_costco_tracker_ios.yml.
+name: Costco Tracker checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to check from the private costco-tracker repository'
+        required: true
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: costco-checks-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Core tests and Android build (${{ inputs.branch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout private costco-tracker
+        uses: actions/checkout@v4
+        with:
+          repository: venkateshp546/costco-tracker
+          ssh-key: ${{ secrets.COSTCO_TRACKER_SSH_KEY }}
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+
+      - name: Commit
+        run: git rev-parse HEAD
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Rust cache key
+        id: rust
+        run: echo "key=costco-rust-android-$({ rustc -vV; echo "ndk 4.1.2 $ANDROID_NDK_LATEST_HOME"; cat core/Cargo.lock core/bindgen/Cargo.lock; } | shasum -a 256 | cut -c1-20)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            core/target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/bin/cargo-ndk
+          key: ${{ steps.rust.outputs.key }}
+
+      - name: Rust core tests
+        run: |
+          mkdir -p build
+          set -o pipefail
+          (cd core && cargo test --message-format short) > build/core-test.log 2>&1 || { grep -E "^test result|FAILED|panicked|^error" build/core-test.log; exit 1; }
+          grep "^test result" build/core-test.log
+
+      - name: Android core
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android > /dev/null
+          [ -x ~/.cargo/bin/cargo-ndk ] || cargo install cargo-ndk --version 4.1.2 --locked > build/ndk.log 2>&1
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          ./scripts/build-android-core.sh > build/android-core.log 2>&1 || { grep -E "^error|error\[" build/android-core.log | head -40; exit 1; }
+
+      - name: Build app and test APKs
+        working-directory: android
+        run: ./gradlew assembleDebug assembleDebugAndroidTest --console=plain > ../build/gradle.log 2>&1 || { grep -E "^e: |FAILURE|What went wrong" -A2 ../build/gradle.log | sed "s|$GITHUB_WORKSPACE/||" | head -60; exit 1; }
+
+  ios:
+    name: iPhone tests (${{ inputs.branch }})
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout private costco-tracker
+        uses: actions/checkout@v4
+        with:
+          repository: venkateshp546/costco-tracker
+          ssh-key: ${{ secrets.COSTCO_TRACKER_SSH_KEY }}
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+
+      - name: Commit
+        run: git rev-parse HEAD
+
+      - name: Rust cache key
+        id: rust
+        run: echo "key=costco-rust-ios-$({ rustc -vV; cat core/Cargo.lock core/bindgen/Cargo.lock; } | shasum -a 256 | cut -c1-20)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            core/target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: ${{ steps.rust.outputs.key }}
+
+      - name: Rust core for the simulator
+        run: |
+          mkdir -p build
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim > /dev/null
+          IOS_SIM=1 ./scripts/build-ios-core.sh > build/core-build.log 2>&1 || { grep -E "^error|error\[" build/core-build.log | head -40; exit 1; }
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen > /dev/null
+          xcodegen generate > /dev/null
+
+      - name: Pick a simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          ios = sorted((k for k in d if "iOS" in k), key=lambda k: [int(x) for x in k.split("iOS-")[-1].split("-")])
+          for k in reversed(ios):
+              for dev in d[k]:
+                  if dev["name"].startswith("iPhone"):
+                      print(dev["udid"]); sys.exit()
+          ')
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+
+      - name: Build and test on the simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project CostcoTracker.xcodeproj -scheme CostcoTracker -destination "id=$UDID" \
+            -derivedDataPath build/dd -resultBundlePath build/results.xcresult \
+            LIBRARY_SEARCH_PATHS='$(SRCROOT)/ios/Generated/lib/aarch64-apple-ios-sim' CODE_SIGNING_ALLOWED=NO \
+            test > build/xcodebuild.log 2>&1; code=$?
+          # Test results and the first line of each error (file:line: message); assertion texts can be long.
+          grep -E "error:|Test Case .*(passed|failed)|Executed|\*\* (BUILD|TEST)" build/xcodebuild.log | sed "s|$GITHUB_WORKSPACE/||" | cut -c1-400
+          exit $code
