@@ -132,10 +132,11 @@ jobs:
       - name: Build and test on the simulator
         run: |
           set -o pipefail
+          code=0
           xcodebuild -project CostcoTracker.xcodeproj -scheme CostcoTracker -destination "id=$UDID" \
             -derivedDataPath build/dd -resultBundlePath build/results.xcresult \
             LIBRARY_SEARCH_PATHS='$(SRCROOT)/ios/Generated/lib/aarch64-apple-ios-sim' CODE_SIGNING_ALLOWED=NO \
-            test > build/xcodebuild.log 2>&1; code=$?
+            test > build/xcodebuild.log 2>&1 || code=$?
           # Test results and the first line of each error (file:line: message); assertion texts can be long.
           grep -E "error:|Test Case .*(passed|failed)|Executed|\*\* (BUILD|TEST)" build/xcodebuild.log | sed "s|$GITHUB_WORKSPACE/||" | cut -c1-400
           exit $code
