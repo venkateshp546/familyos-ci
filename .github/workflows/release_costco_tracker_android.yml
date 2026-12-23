@@ -1,0 +1,82 @@
+# Builds the signed Android app from the private venkateshp546/costco-tracker and uploads it to Firebase App
+# Distribution, group "friends". Replaces android-release.yml there, which needs paid private Actions minutes.
+# Public repo: no artifacts, and Gradle's output stays in a file because the upload prints a download link.
+# Needs secrets here:
+#   COSTCO_TRACKER_SSH_KEY  read-only deploy key on costco-tracker
+#   PRIVATE_REPO_TOKEN      token that can create releases on costco-tracker
+# and in the costco-release environment (allow the main branch only):
+#   RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD, FIREBASE_SERVICE_ACCOUNT
+# Bump versionCode in costco-tracker's android/app/build.gradle.kts first, or phones won't see an update.
+name: Costco Tracker Android release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: costco-android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Signed Android app to Firebase
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: costco-release
+    timeout-minutes: 40
+    steps:
+      # Actions are pinned to commits: a moved tag cannot change what runs beside the signing key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: venkateshp546/costco-tracker
+          ssh-key: ${{ secrets.COSTCO_TRACKER_SSH_KEY }}
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Rust core
+        run: |
+          mkdir -p build
+          fail() { grep -E "^test result|FAILED|panicked|^error" build/core.log | head -40; exit 1; }
+          rustup target add aarch64-linux-android x86_64-linux-android > /dev/null
+          cargo install cargo-ndk --version 4.1.2 --locked > build/core.log 2>&1 || fail
+          (cd core && cargo test --message-format short) > build/core.log 2>&1 || fail
+          grep "^test result" build/core.log
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          ./scripts/build-android-core.sh > build/core.log 2>&1 || fail
+
+      - name: Build, sign and upload to Firebase
+        working-directory: android
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          for v in RELEASE_KEYSTORE_BASE64 RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD FIREBASE_SERVICE_ACCOUNT; do
+            [ -n "${!v}" ] || { echo "Secret $v is missing from the costco-release environment"; exit 1; }
+          done
+          export RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks" GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-sa.json"
+          trap 'rm -f "$RELEASE_STORE_FILE" "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf %s "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RELEASE_STORE_FILE"
+          printf %s "$FIREBASE_SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          ./gradlew --no-daemon assembleRelease appDistributionUploadRelease --console=plain > ../build/gradle.log 2>&1 \
+            || { grep -E "^e: |What went wrong" -A2 ../build/gradle.log | sed -E "s|$GITHUB_WORKSPACE/||; s|https?://[^ ]+|<link>|g" | head -40; exit 1; }
+          echo "Uploaded to Firebase App Distribution"
+
+      # The APK goes only to the private repo, as the iPhone build does.
+      - name: Publish release to private costco-tracker
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          mv android/app/build/outputs/apk/release/app-release.apk build/CostcoTracker.apk
+          gh release delete android-latest -R venkateshp546/costco-tracker -y --cleanup-tag || true
+          gh release create android-latest build/CostcoTracker.apk -R venkateshp546/costco-tracker --target main --prerelease \
+            --title "Costco Tracker Android" --notes "Signed build of main at $(git rev-parse HEAD). SHA-256: $(sha256sum build/CostcoTracker.apk | cut -d' ' -f1)"
