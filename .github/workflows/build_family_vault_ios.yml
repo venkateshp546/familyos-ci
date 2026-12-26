@@ -10,6 +10,11 @@ on:
         required: true
         default: 'main'
         type: string
+      publish:
+        description: 'Replace the ios-latest release (off: only check that the app builds)'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -136,6 +141,9 @@ jobs:
           dyld_info -exports $B 2>/dev/null | grep fv_call && exit 0
           exit 1
 
+      - name: Check the privacy manifest is in the app
+        run: plutil -lint app/build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
+
       - name: Package IPA for sideloading
         working-directory: app
         run: |
@@ -148,6 +156,7 @@ jobs:
       # The IPA goes only to the private release: this repo is public, so a run artifact
       # would let any GitHub user download it. Fails the run if the release is not made.
       - name: Publish release to private family-legacy
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
