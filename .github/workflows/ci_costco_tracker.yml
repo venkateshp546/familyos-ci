@@ -94,6 +94,7 @@ jobs:
           ssh-key: ${{ secrets.COSTCO_TRACKER_SSH_KEY }}
           ref: ${{ inputs.branch }}
           persist-credentials: false
+          fetch-depth: 0 # compared with main below
 
       - name: Commit
         run: git rev-parse HEAD
@@ -156,12 +157,25 @@ jobs:
           grep -h "error:" build/sim.log build/device.log | sed "s|$GITHUB_WORKSPACE/||" | cut -c1-400 | sort -u || true
           [ $s = 0 ] && [ $d = 0 ]
 
+      # The screen tests are the slow part. A branch that changes nothing they can see runs only the app tests; main
+      # always runs them all, so nothing is published without them. Any doubt (git fails) runs them too.
+      - name: Are the screen tests needed
+        run: |
+          if [ "$BRANCH" != main ] && git diff --quiet origin/main...HEAD -- ios core project.yml scripts/build-ios-core.sh; then
+            echo "SKIP=-skip-testing:CostcoTrackerUITests" >> "$GITHUB_ENV"
+            echo "no: nothing in the iPhone app, the core or the tests differs from main"
+          else
+            echo "yes"
+          fi
+        env:
+          BRANCH: ${{ inputs.branch }}
+
       # After the builds, not beside them: a busy Mac makes the screen tests time out.
       - name: Test on the simulator
         run: |
           code=0
           xcodebuild test-without-building -project CostcoTracker.xcodeproj -scheme CostcoTracker -destination "id=$UDID" \
-            -derivedDataPath build/dd -resultBundlePath build/results.xcresult \
+            -derivedDataPath build/dd -resultBundlePath build/results.xcresult $SKIP \
             > build/test.log 2>&1 || code=$?
           # Test results and the first line of each error (file:line: message); assertion texts can be long.
           grep -E "error:|Test Case .*(passed|failed)|Executed|\*\* TEST" build/test.log | sed "s|$GITHUB_WORKSPACE/||" | cut -c1-800 || true
