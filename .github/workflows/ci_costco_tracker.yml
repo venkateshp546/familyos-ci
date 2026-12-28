@@ -194,17 +194,19 @@ jobs:
           # Where the screen tests spend their time: Xcode's own step lines ("t = 12.34s Tap ..."), no source.
           python3 - <<'PY'
           import collections, re
-          steps, kinds, test, last = [], collections.Counter(), "", None
+          steps, kinds, times, test, last = [], collections.Counter(), collections.Counter(), "", None
           for line in open("build/test.log", errors="replace"):
               if m := re.search(r"Test Case .*UITests (\w+)\]' started", line): test, last = m[1], None
               elif m := re.match(r"\s+t =\s+([\d.]+)s\s+(.*)", line):
                   now = float(m[1])
                   if last:
                       steps.append((now - last[0], last[0], test, last[1]))
-                      kinds[re.sub(r"[\"“'].*|\d.*", "", last[1])[:40].strip()] += now - last[0]
+                      kind = re.sub(r"[\"“'].*|\d.*", "", last[1])[:40].strip()
+                      kinds[kind] += now - last[0]
+                      times[kind] += 1
                   last = now, m[2]
           print("Slowest kinds of step:")
-          for k, s in kinds.most_common(12): print(f"  {s:6.0f}s {k}")
+          for k, s in kinds.most_common(12): print(f"  {s:6.0f}s {k} ({times[k]} times)")
           print("Slowest steps:")
           for s, at, test, what in sorted(steps, reverse=True)[:25]: print(f"  {s:5.1f}s at {at:5.0f}s {test}: {what[:110]}")
           PY
